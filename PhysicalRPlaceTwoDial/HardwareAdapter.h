@@ -23,7 +23,9 @@ class HardwareAdapter {
   void renderBoardAndPreview(const std::vector<uint8_t>& board,
                              bool previewActive,
                              PlaceStateMachine::Point previewPosition,
-                             uint8_t previewDisplayColor);
+                             uint8_t previewColor,
+                             bool previewBright,
+                             bool systemOk);
   int mapCoordinateToLedIndex(int x, int y) const;
   void showIdleScreen();
   void showPlacementScreen(uint8_t color, PlaceStateMachine::Point position);

@@ -1,5 +1,6 @@
 #include "HardwareAdapter.h"
 #include "HardwarePins.h"
+#include "LedGrid.h"
 #include "ProjectConfig.h"
 
 #include <Arduino.h>
@@ -42,6 +43,13 @@ uint32_t paletteRgb(uint8_t index) {
   }
 }
 
+uint32_t scaleRgb(uint32_t rgb, uint8_t percent) {
+  const uint32_t r = ((rgb >> 16) & 0xFF) * percent / 100;
+  const uint32_t g = ((rgb >> 8) & 0xFF) * percent / 100;
+  const uint32_t b = (rgb & 0xFF) * percent / 100;
+  return (r << 16) | (g << 8) | b;
+}
+
 // Two independent NVS slots: never overwrite the latest valid snapshot.
 #pragma pack(push, 1)
 struct SnapshotHeader {
@@ -57,7 +65,7 @@ struct SnapshotHeader {
 #pragma pack(pop)
 static_assert(sizeof(SnapshotHeader) == 20, "Unexpected snapshot header layout");
 constexpr uint32_t SNAPSHOT_MAGIC = 0x5247504c; // 'LPGR' numeric marker
-constexpr uint16_t SNAPSHOT_VERSION = 1;
+constexpr uint16_t SNAPSHOT_VERSION = 3; // 15x15 grid; reject older 16x16 boards.
 
 uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t length) {
   for (size_t i = 0; i < length; ++i) {
@@ -79,7 +87,7 @@ uint32_t snapshotCrc(const SnapshotHeader& header,
 
 bool readSlot(const char* key, std::vector<uint8_t>& out,
               uint32_t& sequence) {
-  const size_t expected = sizeof(SnapshotHeader) + ProjectConfig::LED_COUNT;
+  const size_t expected = sizeof(SnapshotHeader) + ProjectConfig::BOARD_CELL_COUNT;
   if (preferences.getBytesLength(key) != expected) return false;
   std::vector<uint8_t> bytes(expected);
   if (preferences.getBytes(key, bytes.data(), bytes.size()) != expected)
@@ -95,9 +103,14 @@ bool readSlot(const char* key, std::vector<uint8_t>& out,
 
   std::vector<uint8_t> candidate(bytes.begin() + sizeof(header), bytes.end());
   if (snapshotCrc(header, candidate) != header.crc) return false;
-  for (uint8_t color : candidate)
+  for (size_t i = 0; i < candidate.size(); ++i) {
+    const uint8_t color = candidate[i];
     if (color != PlaceStateMachine::OFF &&
         color >= ProjectConfig::COLOR_COUNT) return false;
+    if (!LedGrid::validCell(i % ProjectConfig::GRID_WIDTH,
+                           i / ProjectConfig::GRID_WIDTH) &&
+        color != PlaceStateMachine::OFF) return false;
+  }
   sequence = header.sequence;
   out.swap(candidate);
   return true;
@@ -129,16 +142,6 @@ int resolveCell(uint32_t adc, int oldCell, int cellCount) {
 void HardwareAdapter::begin() {
   Serial.begin(115200);
   Serial.println("\nPhysical r/place booting...");
-
-  // Ensure motor driver channels are disabled before activating output pins.
-  const int motorPins[] = {HardwarePins::MOTOR_A_ENABLE,
-    HardwarePins::MOTOR_A_IN1, HardwarePins::MOTOR_A_IN2,
-    HardwarePins::MOTOR_B_ENABLE, HardwarePins::MOTOR_B_IN1,
-    HardwarePins::MOTOR_B_IN2};
-  for (int pin : motorPins) {
-    digitalWrite(pin, LOW);
-    pinMode(pin, OUTPUT);
-  }
 
   pinMode(HardwarePins::POSITION_X, INPUT);
   pinMode(HardwarePins::POSITION_Y, INPUT);
@@ -180,9 +183,10 @@ void HardwareAdapter::begin() {
     if (!storageReady_) Serial.println("ERROR: NVS storage unavailable.");
   }
 
-  Serial.printf("Mode: %s | %d x %d | %d LEDs | GPIO%d data\n",
-    ProjectConfig::TEST_MODE ? "6-LED TEST" : "17x17 GRID",
+  Serial.printf("Mode: %s | %d x %d grid | LEDs %d..%d of %d | GPIO%d data\n",
+    ProjectConfig::TEST_MODE ? "TEST" : "NORMAL",
     ProjectConfig::GRID_WIDTH, ProjectConfig::GRID_HEIGHT,
+    ProjectConfig::GRID_FIRST_LED, ProjectConfig::GRID_LAST_LED,
     ProjectConfig::LED_COUNT, HardwarePins::LED_DATA);
   if (ProjectConfig::ENABLE_SERIAL_TEST_TAG)
     Serial.println("Test mode: send 't' over Serial Monitor to simulate card.");
@@ -227,7 +231,12 @@ void HardwareAdapter::resetControlsForNewSession() {
 
 ControlEvents HardwareAdapter::readControls() {
   ControlEvents events{false, 0, 0, 0, false};
+  // The ESP32 ADC shares one sample capacitor across channels; the first
+  // read after switching pins is contaminated by the previous pin's voltage.
+  // Discard it so the X dial only moves X and the Y dial only moves Y.
+  analogRead(HardwarePins::POSITION_X);
   const uint32_t x = analogRead(HardwarePins::POSITION_X);
+  analogRead(HardwarePins::POSITION_Y);
   const uint32_t y = analogRead(HardwarePins::POSITION_Y);
   if (!analogInitialized_) {
     smoothX_ = x;
@@ -237,8 +246,11 @@ ControlEvents HardwareAdapter::readControls() {
     smoothX_ = (smoothX_ * 3U + x) / 4U;
     smoothY_ = (smoothY_ * 3U + y) / 4U;
   }
-  const int newX = resolveCell(smoothX_, lastX_, ProjectConfig::GRID_WIDTH);
   const int newY = resolveCell(smoothY_, lastY_, ProjectConfig::GRID_HEIGHT);
+  // Preserve X knob bins between rows; clamp away missing cells.
+  const int newX = std::min(
+      resolveCell(smoothX_, lastX_, ProjectConfig::GRID_WIDTH),
+      LedGrid::rowLength(newY) - 1);
   if (newX != lastX_ || newY != lastY_) {
     lastX_ = newX;
     lastY_ = newY;
@@ -279,36 +291,42 @@ ControlEvents HardwareAdapter::readControls() {
 }
 
 int HardwareAdapter::mapCoordinateToLedIndex(int x, int y) const {
-  if (x < 0 || x >= ProjectConfig::GRID_WIDTH ||
-      y < 0 || y >= ProjectConfig::GRID_HEIGHT) return -1;
-  const bool leftToRight = (y % 2 == 0) ==
-                            ProjectConfig::FIRST_ROW_LEFT_TO_RIGHT;
-  const int column = leftToRight ? x : ProjectConfig::GRID_WIDTH - 1 - x;
-  return y * ProjectConfig::GRID_WIDTH + column;
+  return LedGrid::stripIndex(x, y);
 }
 
 void HardwareAdapter::renderBoardAndPreview(
     const std::vector<uint8_t>& board, bool previewActive,
-    PlaceStateMachine::Point previewPosition, uint8_t previewDisplayColor) {
-  if (board.size() != static_cast<size_t>(ProjectConfig::LED_COUNT)) return;
+    PlaceStateMachine::Point previewPosition, uint8_t previewColor,
+    bool previewBright,
+    bool systemOk) {
+  if (board.size() != static_cast<size_t>(ProjectConfig::BOARD_CELL_COUNT)) return;
   const uint32_t now = millis();
   if (lastRenderAt_ && static_cast<uint32_t>(now - lastRenderAt_) < 20)
     return; // Cap pixel rendering to 50 Hz; avoid repeated heap allocations.
   lastRenderAt_ = now;
   std::vector<uint32_t> next(ProjectConfig::LED_COUNT, 0);
+  // Status LED: green while running normally, red on an error.
+  next[ProjectConfig::STATUS_LED_INDEX] = systemOk
+      ? Adafruit_NeoPixel::Color(0, 255, 0)
+      : Adafruit_NeoPixel::Color(255, 0, 0);
   for (int y = 0; y < ProjectConfig::GRID_HEIGHT; ++y)
     for (int x = 0; x < ProjectConfig::GRID_WIDTH; ++x) {
       int physical = mapCoordinateToLedIndex(x, y);
+      if (physical < 0) continue;
       next[physical] = paletteRgb(board[y * ProjectConfig::GRID_WIDTH + x]);
     }
   if (previewActive) {
     int physical = mapCoordinateToLedIndex(previewPosition.x, previewPosition.y);
-    if (physical >= 0) next[physical] = paletteRgb(previewDisplayColor);
+    // Soft flash: full selected color, then a dimmer version of the same color.
+    const uint32_t rgb = paletteRgb(previewColor);
+    if (physical >= 0)
+      next[physical] = previewBright
+          ? rgb : scaleRgb(rgb, ProjectConfig::FLASH_DIM_PERCENT);
   }
   if (next == lastLedFrame_) return; // Avoid unnecessary 800kHz transfers.
   for (int i = 0; i < ProjectConfig::LED_COUNT; ++i)
     leds.setPixelColor(i, next[i]);
-  leds.show(); // ~0.18ms for 6 LEDs, ~8.7ms for 289 LEDs.
+  leds.show(); // ~9ms for 300 RGB LEDs; wrap and leftover LEDs stay black.
   lastLedFrame_.swap(next);
 }
 
@@ -373,7 +391,7 @@ bool HardwareAdapter::saveBoardSnapshotAtomically(
     const std::vector<uint8_t>& board) {
   if (!ProjectConfig::PERSISTENCE_ENABLED) return true;
   if (!storageReady_ ||
-      board.size() != static_cast<size_t>(ProjectConfig::LED_COUNT)) return false;
+      board.size() != static_cast<size_t>(ProjectConfig::BOARD_CELL_COUNT)) return false;
   std::vector<uint8_t> a, b;
   uint32_t seqA = 0, seqB = 0;
   bool validA = readSlot("slotA", a, seqA);

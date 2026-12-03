@@ -13,15 +13,8 @@ constexpr int OLED_SDA = 21;
 constexpr int OLED_SCL = 22;
 
 constexpr int CONFIRM_BUTTON = 32;
-constexpr int POSITION_X = 34;
-constexpr int POSITION_Y = 35;
-
-constexpr int MOTOR_A_ENABLE = 25;
-constexpr int MOTOR_A_IN1 = 14;
-constexpr int MOTOR_A_IN2 = 13;
-constexpr int MOTOR_B_ENABLE = 33;
-constexpr int MOTOR_B_IN1 = 16;
-constexpr int MOTOR_B_IN2 = 17;
+constexpr int POSITION_X = 34; // X dial (ADC2: needs WiFi/BT off)
+constexpr int POSITION_Y = 35; // Y dial
 
 // Proposed LED data connection, NOT part of the original Fritzing diagram.
 constexpr int LED_DATA = 4;

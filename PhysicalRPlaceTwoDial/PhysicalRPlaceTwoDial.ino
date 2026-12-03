@@ -5,6 +5,7 @@
 #include "PlaceStateMachine.h"
 #include "ProjectConfig.h"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,34 @@ PlaceStateMachine::Config makeStateConfig() {
       ProjectConfig::SESSION_TIMEOUT_MS,
       ProjectConfig::FLASH_INTERVAL_MS,
       LedGrid::validCell};
+}
+
+// Starting picture drawn when there is no saved board (7 x 7, centered).
+// 'X' = lit in BOOT_PICTURE_COLOR, '.' = off.
+constexpr const char* BOOT_PICTURE[] = {
+    "X.....X",
+    "X......",
+    "X.....X",
+    "XXX...X",
+    "X..X..X",
+    "X..X..X",
+    "X..X..X",
+};
+constexpr uint8_t BOOT_PICTURE_COLOR = ProjectConfig::COLOR_WHITE;
+
+std::vector<uint8_t> makeBootPicture() {
+  std::vector<uint8_t> board(ProjectConfig::BOARD_CELL_COUNT,
+                             PlaceStateMachine::OFF);
+  const int rows = sizeof(BOOT_PICTURE) / sizeof(BOOT_PICTURE[0]);
+  const int cols = static_cast<int>(strlen(BOOT_PICTURE[0]));
+  const int top = (ProjectConfig::GRID_HEIGHT - rows) / 2;
+  const int left = (ProjectConfig::GRID_WIDTH - cols) / 2;
+  for (int r = 0; r < rows; ++r)
+    for (int c = 0; c < cols; ++c)
+      if (BOOT_PICTURE[r][c] == 'X')
+        board[(top + r) * ProjectConfig::GRID_WIDTH + left + c] =
+            BOOT_PICTURE_COLOR;
+  return board;
 }
 
 HardwareAdapter hardware;
@@ -83,10 +112,12 @@ void updateOutputs(uint32_t nowMs) {
   const bool placing = state == PlaceStateMachine::State::PLACING;
   const auto preview = stateMachine.previewPosition();
   const uint8_t previewColor = placing ?
-      stateMachine.previewDisplayColor(nowMs) : PlaceStateMachine::OFF;
+      stateMachine.selectedColor() : PlaceStateMachine::OFF;
+  const bool previewBright = stateMachine.previewFlashOn(nowMs);
 
   hardware.renderBoardAndPreview(
-      stateMachine.board(), placing, preview, previewColor);
+      stateMachine.board(), placing, preview, previewColor, previewBright,
+      state != PlaceStateMachine::State::ERROR);
   if (state == PlaceStateMachine::State::IDLE) {
     hardware.showIdleScreen();
   } else if (state == PlaceStateMachine::State::COOLDOWN_DENIED) {
@@ -103,8 +134,10 @@ void updateOutputs(uint32_t nowMs) {
 void setup() {
   hardware.begin();
   std::vector<uint8_t> savedBoard;
-  if (hardware.loadBoardSnapshot(savedBoard) &&
-      !stateMachine.restoreBoard(savedBoard)) {
+  if (!hardware.loadBoardSnapshot(savedBoard)) {
+    // Fresh board: start with "hi" written on it.
+    stateMachine.restoreBoard(makeBootPicture());
+  } else if (!stateMachine.restoreBoard(savedBoard)) {
     hardware.showErrorScreen("Incompatible saved board snapshot.");
   }
   updateOutputs(millis());

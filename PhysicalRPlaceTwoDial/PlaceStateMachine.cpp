@@ -135,11 +135,15 @@ void PlaceStateMachine::tick(uint32_t nowMs) {
   }
 }
 
+bool PlaceStateMachine::previewFlashOn(uint32_t nowMs) const {
+  return state_ == State::PLACING &&
+         (elapsed(nowMs, flashStartedMs_) / config_.flashIntervalMs) % 2 == 0;
+}
+
 uint8_t PlaceStateMachine::previewDisplayColor(uint32_t nowMs) const {
   if (state_ != State::PLACING) return OFF;
-  const bool showSelected =
-      (elapsed(nowMs, flashStartedMs_) / config_.flashIntervalMs) % 2 == 0;
-  return showSelected ? selectedColor_ : board_[indexOf(preview_.x, preview_.y)];
+  return previewFlashOn(nowMs) ? selectedColor_
+                               : board_[indexOf(preview_.x, preview_.y)];
 }
 
 uint32_t PlaceStateMachine::cooldownRemainingMs(

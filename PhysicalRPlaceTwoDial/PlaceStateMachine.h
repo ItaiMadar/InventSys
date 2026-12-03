@@ -25,6 +25,7 @@ class PlaceStateMachine {
     uint32_t cooldownMs;
     uint32_t sessionTimeoutMs;
     uint32_t flashIntervalMs;
+    bool (*isCellAvailable)(int x, int y) = nullptr;
   };
 
   explicit PlaceStateMachine(const Config& config);
@@ -37,6 +38,8 @@ class PlaceStateMachine {
   void finishCommit(bool snapshotSaved);
   void tick(uint32_t nowMs);
   uint8_t previewDisplayColor(uint32_t nowMs) const;
+  // True during the bright half of the preview flash.
+  bool previewFlashOn(uint32_t nowMs) const;
   uint32_t cooldownRemainingMs(const std::string& uid, uint32_t nowMs) const;
 
   State state() const { return state_; }
