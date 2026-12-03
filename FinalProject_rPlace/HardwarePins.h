@@ -16,6 +16,5 @@ constexpr int CONFIRM_BUTTON = 32;
 constexpr int POSITION_X = 34; // X dial (ADC2: needs WiFi/BT off)
 constexpr int POSITION_Y = 35; // Y dial
 
-// Proposed LED data connection, NOT part of the original Fritzing diagram.
 constexpr int LED_DATA = 4;
 }
